@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ShieldCheck, Truck, User } from 'lucide-react';
+import { User } from 'lucide-react';
 
 export const Footer: React.FC = () => {
   return (
@@ -49,7 +49,7 @@ export const Footer: React.FC = () => {
           </div>
 
           <div>
-            <h4 className="text-sm font-medium text-[#0C1015] mb-3">Portals & Account</h4>
+            <h4 className="text-sm font-medium text-[#0C1015] mb-3">Account</h4>
             <ul className="space-y-2 text-xs text-[#535353]">
               <li>
                 <Link to="/auth" className="hover:text-[#D21E6A] transition-colors flex items-center gap-1.5">
@@ -62,30 +62,18 @@ export const Footer: React.FC = () => {
                   Profile & Saved Addresses
                 </Link>
               </li>
-              <li>
-                <Link to="/driver" className="hover:text-[#D21E6A] transition-colors flex items-center gap-1.5">
-                  <Truck className="w-3.5 h-3.5 text-[#D21E6A]" />
-                  <span>Flowery Rider App</span>
-                </Link>
-              </li>
-              <li>
-                <Link to="/admin" className="hover:text-[#D21E6A] transition-colors flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#0CB359]" />
-                  <span>Admin Studio</span>
-                </Link>
-              </li>
             </ul>
           </div>
 
           <div>
-            <h4 className="text-sm font-medium text-[#0C1015] mb-3">Backend Microservices</h4>
+            <h4 className="text-sm font-medium text-[#0C1015] mb-3">Delivery & Support</h4>
             <div className="p-3 rounded-[10px] bg-[#F9ECF0]/60 border border-[#D21E6A]/20 space-y-1.5 text-xs">
-              <p className="font-medium text-[#0C1015]">Flowery .NET 8 YARP Gateway (:5000)</p>
+              <p className="font-medium text-[#0C1015]">Same-Day Flower Delivery</p>
               <p className="text-[11px] text-[#535353]">
-                Identity • Catalog • Address/Cart • Orders • Payment
+                Sheikh Zayed • Cairo • Giza
               </p>
               <p className="text-[11px] text-[#535353] pt-1">
-                Seeded Admin: <code className="text-[#D21E6A]">admin@floweapp.com</code>
+                Freshness guaranteed daily from 9:00 AM – 11:00 PM
               </p>
             </div>
           </div>

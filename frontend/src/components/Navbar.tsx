@@ -4,7 +4,6 @@ import {
   ShoppingBag,
   User,
   Truck,
-  ShieldCheck,
   MapPin,
   LogOut,
   X,
@@ -108,48 +107,6 @@ export const Navbar: React.FC = () => {
 
   return (
     <>
-      {/* Top Bar: Only the App Mode Switch */}
-      <div className="bg-[#0C1015] text-[#A6A6A6] text-xs border-b border-[#212121]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-9 flex items-center justify-center sm:justify-start gap-1.5 overflow-x-auto">
-          <span className="text-[#7D7D7D] font-medium mr-1 text-[11px] hidden sm:inline">
-            APP MODE:
-          </span>
-          <Link
-            to="/"
-            className={`px-2.5 py-0.5 rounded-full font-medium transition-colors flex items-center gap-1.5 text-[11px] ${
-              !location.pathname.startsWith('/driver') && !location.pathname.startsWith('/admin')
-                ? 'bg-[#D21E6A] text-[#F9F9F9]'
-                : 'hover:bg-[#212121] text-[#A6A6A6]'
-            }`}
-          >
-            <Flower2 className="w-3 h-3" />
-            <span>E-commerce App</span>
-          </Link>
-          <Link
-            to="/driver"
-            className={`px-2.5 py-0.5 rounded-full font-medium transition-colors flex items-center gap-1.5 text-[11px] ${
-              location.pathname.startsWith('/driver')
-                ? 'bg-[#D21E6A] text-[#F9F9F9]'
-                : 'hover:bg-[#212121] text-[#A6A6A6]'
-            }`}
-          >
-            <Truck className="w-3 h-3" />
-            <span>Flowery Rider App</span>
-          </Link>
-          <Link
-            to="/admin"
-            className={`px-2.5 py-0.5 rounded-full font-medium transition-colors flex items-center gap-1.5 text-[11px] ${
-              location.pathname.startsWith('/admin')
-                ? 'bg-[#D21E6A] text-[#F9F9F9]'
-                : 'hover:bg-[#212121] text-[#A6A6A6]'
-            }`}
-          >
-            <ShieldCheck className="w-3 h-3" />
-            <span>Admin Studio</span>
-          </Link>
-        </div>
-      </div>
-
       {/* Main Navigation Header */}
       <header className="sticky top-0 z-30 bg-[#F9F9F9] border-b border-[#CFCFCF]/70">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
