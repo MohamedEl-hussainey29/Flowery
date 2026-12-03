@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: payment
-          image: mowalid29/flowery-payment
+          image: amrnagy74/flowery-paymentservice:latest
           ports:
             - containerPort: 8080
           env:

@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: api-gateway
-          image: mowalid29/flowery-api-gateway
+          image: amrnagy74/flowery-apigateway:latest
           ports:
             - containerPort: 8080
           env:

@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: catalog
-          image: mowalid29/flowery-catalog
+          image: amrnagy74/flowery-catalogservice:latest
           ports:
             - containerPort: 8080
           env:

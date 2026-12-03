@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: identity
-          image: mowalid29/flowery-identity
+          image: amrnagy74/flowery-identityservice:latest
           ports:
             - containerPort: 8080
           env:
