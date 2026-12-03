@@ -473,8 +473,8 @@ export const CatalogPage: React.FC = () => {
             <div className="space-y-3">
               {(
                 [
-                  { value: 'PriceAsc', label: 'Lowest Price' },
-                  { value: 'PriceDesc', label: 'Highest Price' },
+                  { value: 'PriceLowToHigh', label: 'Lowest Price' },
+                  { value: 'PriceHighToLow', label: 'Highest Price' },
                   { value: 'NewestFirst', label: 'New' },
                   { value: 'OldestFirst', label: 'Old' },
                 ] as { value: ProductSortOption; label: string }[]

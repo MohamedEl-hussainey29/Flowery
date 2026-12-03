@@ -12,6 +12,7 @@ using Microsoft.IdentityModel.Tokens;
 using RabbitMQ.Client;
 using Shared.Behaviors;
 using Shared.Extensions;
+using Shared.Handlers;
 using Shared.Interfaces;
 using Shared.Security;
 using Shared.Settings;
@@ -112,6 +113,9 @@ namespace CatalogService.Infrastructure
 
             // Registers every IEndpoint implementation; MapEndpoints() maps them.
             services.AddEndpoints(ApplicationAssembly);
+
+            services.AddExceptionHandler<GlobalExceptionHandler>();
+            services.AddProblemDetails();
 
             return services;
         }
