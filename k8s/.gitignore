@@ -1,2 +1,5 @@
 # Local Kubernetes Secret manifest can contain plaintext credentials.
 /secret.yaml
+
+# Local Grafana Secret contains an admin password
+/monitoring/grafana-secret.yaml
