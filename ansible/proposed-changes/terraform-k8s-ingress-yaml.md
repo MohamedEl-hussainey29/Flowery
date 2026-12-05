@@ -1,80 +1,74 @@
-# Proposal: Fix or Remove `terraform/k8s/ingress.yaml` and `install-alb-controller.ps1`
+# Proposal: Align or Retire `terraform/k8s/ingress.yaml` and `install-alb-controller.ps1`
 
-> **Status:** Proposal only — not applied. Ansible does **not** apply
-> `terraform/k8s/ingress.yaml` (nor `k8s/ingress-service.yaml`). Instead,
-> `roles/flowery_k8s/templates/ingress-alb.yml.j2` renders the ALB Ingress
-> dynamically.
+> **Status:** Proposal only — not applied. Verified against `origin/main` at
+> commit `a5f7b7d` (*"Switch ALB ingress to HTTP and align services with
+> flowery namespace"*). Ansible does **not** apply `terraform/k8s/ingress.yaml`
+> (nor `k8s/ingress-service.yaml`); by default,
+> `roles/flowery_k8s/templates/ingress-alb.yml.j2` renders `Ingress/flowery-web`.
 
-## Problems Found in `terraform/k8s/ingress.yaml`
+> **WARNING: Never apply both `terraform/k8s/ingress.yaml` (`Ingress/flowery`)
+> and Ansible's Ingress (`Ingress/flowery-web`) at the same time.** Because
+> `terraform/k8s/ingress.yaml` has no `alb.ingress.kubernetes.io/group.name`
+> annotation while Ansible sets `group.name: flowery`, AWS Load Balancer
+> Controller will provision **two separate internet-facing ALBs** (doubling
+> hourly ALB, LCU, and public IPv4 charges and creating two DNS entry points).
 
-1. **Missing `metadata.namespace`**: Without `namespace: flowery`, `kubectl apply`
-   creates the Ingress in the `default` namespace, where none of Flowery's
-   Services exist.
-2. **Nonexistent backend Service `flowery-web`**: The actual Service defined in
-   `k8s/frontend-cluster-ip-service.yaml` is `frontend-cluster-ip-service` on
-   port `80` in namespace `flowery`.
-3. **Unreplaced placeholder `ACM_CERT_ARN`**:
-   `alb.ingress.kubernetes.io/certificate-arn: ACM_CERT_ARN` is a literal
-   placeholder string and will fail ALB reconciliation.
-4. **Forced HTTPS when `domain_name` is empty by default**:
-   In `terraform/variables.tf`, `domain_name` defaults to `""`, so
-   `terraform/acm.tf` creates **0** ACM certificates (`count = 0`). Yet
-   `ingress.yaml` hardcodes
-   `listen-ports: '[{"HTTP":80},{"HTTPS":443}]'` and `ssl-redirect: "443"`,
-   which fails without a valid, **ISSUED** ACM certificate.
-5. **ACM validation not automated**: Even when `domain_name` is set, `acm.tf`
-   creates the certificate with `validation_method = "DNS"` but has no
-   `aws_acm_certificate_validation` resource. Until the CNAME records from
-   `terraform output acm_validation_records` are created at the DNS provider
-   and ACM status becomes `ISSUED`, the ALB controller cannot attach the
-   certificate to port `443`.
+## Status of Issues in `terraform/k8s/ingress.yaml` (at `a5f7b7d`)
 
-## Problems Found in `terraform/k8s/install-alb-controller.ps1`
+1. **[FIXED in `a5f7b7d`] Missing `metadata.namespace`**: `namespace: flowery`
+   is now set.
+2. **[FIXED in `a5f7b7d`] Nonexistent backend Service `flowery-web`**: Paths
+   now point to real Services in `flowery` (`/api` ->
+   `api-gateway-cluster-ip-service:8080`, `/` ->
+   `frontend-cluster-ip-service:80`).
+3. **[FIXED in `a5f7b7d`] Unreplaced placeholder `ACM_CERT_ARN`**: Removed.
+4. **[FIXED in `a5f7b7d`] Forced HTTPS when `domain_name` is empty**:
+   `listen-ports` is now `'[{"HTTP":80}]'` and `ssl-redirect` was removed.
+5. **[STILL OPEN — dormant while HTTP-only] ACM validation not automated**:
+   `terraform/acm.tf` creates the certificate with `validation_method = "DNS"`
+   but defines no `aws_acm_certificate_validation` resource. Once `domain_name`
+   is set and HTTPS `:443` is re-enabled, DNS CNAME records from
+   `terraform output acm_validation_records` must be validated (`ISSUED`)
+   before attaching `certificate-arn`.
+6. **[NEW in `a5f7b7d` — unverified, needs AWS] No `healthcheck-path` for the
+   `/api` target group**: `ingress.yaml` routes `/api` directly to
+   `api-gateway-cluster-ip-service:8080` without setting
+   `alb.ingress.kubernetes.io/healthcheck-path`. ALB target groups default to
+   `GET /` expecting HTTP `200`, whereas the gateway's health endpoint is
+   `/health`. If YARP responds `404` on `/`, the `/api` target group will be
+   marked `unhealthy` (`503` on `/api`) unless `/api` uses
+   `healthcheck-path: /health` (via a separate Ingress in an `IngressGroup` or
+   Service-level annotation) or `alb.ingress.kubernetes.io/success-codes`
+   includes `404`. *(Unverified; requires live AWS ALB test.)*
+7. **[NEW in `a5f7b7d`] No `group.name` annotation (creates its own ALB)**:
+   `Ingress/flowery` sets no `alb.ingress.kubernetes.io/group.name`, so it
+   provisions its own standalone ALB and cannot share one ALB with a separate
+   `/api` Ingress (for per-service `healthcheck-path`) or with Ansible's
+   `Ingress/flowery-web`.
 
-- Hardcodes `--set clusterName=flowery-eks` instead of reading
+## Problems Found in `terraform/k8s/install-alb-controller.ps1` (STILL OPEN)
+
+- **[STILL OPEN]** Hardcodes `--set clusterName=flowery-eks` instead of reading
   `terraform output -raw cluster_name`.
-- Omits `--set region=...` (relies on IMDS from worker nodes; explicit
-  `region` is safer and required in IMDSv2 hop-limit-1 setups).
-- Does not pin `--version` for the `eks/aws-load-balancer-controller` Helm chart.
-- Uses `helm install` (fails on re-runs instead of skipping or using
-  `helm upgrade --install`).
+- **[STILL OPEN]** Omits `--set region=...` (relies on IMDS from worker nodes;
+  explicit `region` is safer and required in IMDSv2 hop-limit-1 setups).
+- **[STILL OPEN]** Does not pin `--version` for the
+  `eks/aws-load-balancer-controller` Helm chart.
+- **[STILL OPEN]** Uses `helm install` (fails on re-runs instead of skipping or
+  using `helm upgrade --install`).
 
 ## Recommended Action
 
-Delete `terraform/k8s/ingress.yaml` and `terraform/k8s/install-alb-controller.ps1`
-(or replace them with a short README pointing to `ansible/eks.yml`, which now
-handles both idempotently with pinned chart version `3.7.1`).
+Pick **one** Ingress owner before testing on AWS (never apply both):
 
-If the team wants to keep a standalone reference manifest in
-`terraform/k8s/ingress.yaml`, replace it with the HTTP-only baseline below
-(add `HTTPS: 443`, `certificate-arn`, and `ssl-redirect: "443"` only after an
-ACM certificate is issued):
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: flowery-web
-  namespace: flowery
-  annotations:
-    alb.ingress.kubernetes.io/scheme: internet-facing
-    alb.ingress.kubernetes.io/target-type: ip
-    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
-    alb.ingress.kubernetes.io/healthcheck-path: /
-    # Uncomment ONLY after setting var.domain_name and validating ACM DNS:
-    # alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
-    # alb.ingress.kubernetes.io/certificate-arn: "<ISSUED_ACM_CERT_ARN>"
-    # alb.ingress.kubernetes.io/ssl-redirect: "443"
-spec:
-  ingressClassName: alb
-  rules:
-    - http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: frontend-cluster-ip-service
-                port:
-                  number: 80
-```
+- **Option A — Ansible owns Ingress (default)**: Do not run
+  `kubectl apply -f terraform/k8s/ingress.yaml` (remove it and
+  `install-alb-controller.ps1`, or mark them reference-only). `ansible/eks.yml`
+  installs `aws-load-balancer-controller` (`3.7.1`) and renders
+  `Ingress/flowery-web` (plus optional `Ingress/flowery-api` with
+  `healthcheck-path: /health` in `group.name: flowery` when
+  `alb_route_api_directly=true`).
+- **Option B — `terraform/k8s/ingress.yaml` owns Ingress**: Run Ansible with
+  `-e apply_ansible_ingress=false` so Ansible skips `Ingress/flowery-web`, and
+  configure a valid `/health` check for the `/api` target group (for example by
+  splitting `/api` and `/` into two Ingresses sharing `group.name: flowery`).

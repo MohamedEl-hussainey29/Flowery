@@ -7,10 +7,12 @@
 
 ## Proposal Index
 
-1. [terraform-k8s-ingress-yaml.md](terraform-k8s-ingress-yaml.md) — Bugs in
-   `terraform/k8s/ingress.yaml` and `terraform/k8s/install-alb-controller.ps1`
-   (missing namespace, nonexistent `flowery-web` service, `ACM_CERT_ARN`
-   placeholder, forced HTTPS with empty `domain_name`).
+1. [terraform-k8s-ingress-yaml.md](terraform-k8s-ingress-yaml.md) — Review of
+   `terraform/k8s/ingress.yaml` (verified at `a5f7b7d`: `namespace: flowery`,
+   Service names, and HTTP-only listener fixed; missing `/api`
+   `healthcheck-path`, missing `group.name` / two-ALB conflict if applied with
+   Ansible, dormant ACM validation, and `install-alb-controller.ps1` issues
+   still open).
 2. [terraform-irsa-and-cluster.md](terraform-irsa-and-cluster.md) — IRSA
    namespace mismatch (`default:flowery-app` vs `flowery:flowery-app`), missing
    EBS CSI driver / default `StorageClass` for PVCs, Jenkins `kubectl` version

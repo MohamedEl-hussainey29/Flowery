@@ -67,6 +67,14 @@ provides an end-to-end local test harness on `kind` (`scripts/local-test.sh`).
    `terraform destroy`. `eks-destroy.yml` deletes namespace `flowery` **first**
    (before removing `aws-load-balancer-controller` or `ingress-nginx`) so AWS
    cleans up ALBs/NLBs without orphaned load balancers or stuck finalizers.
+7. **Single Ingress owner (never apply two Ingresses)**: Only **one** Ingress
+   must own cluster traffic. Applying both `terraform/k8s/ingress.yaml`
+   (`Ingress/flowery`, no `group.name`) and Ansible's default
+   `Ingress/flowery-web` (`group.name: flowery`) provisions **two separate
+   internet-facing ALBs** (double cost and two DNS names). If the team's
+   `terraform/k8s/ingress.yaml` is used instead of Ansible's Ingress, run with
+   `-e apply_ansible_ingress=false` (see
+   [`proposed-changes/terraform-k8s-ingress-yaml.md`](proposed-changes/terraform-k8s-ingress-yaml.md)).
 
 ---
 
@@ -180,6 +188,7 @@ cd ansible
 | `ingress_controller` | `alb` | `"alb"` (AWS Load Balancer Controller) or `"nginx"` (`ingress-nginx`). |
 | `alb_controller_chart_version` | `"3.7.1"` | Pinned `eks/aws-load-balancer-controller` Helm chart (`appVersion v3.7.1`). |
 | `alb_route_api_directly` | `false` | `false` routes `/` to `frontend-cluster-ip-service:80` (which proxies `/api/` in `frontend/nginx.conf`). `true` adds a second Ingress in group `flowery` routing `/api` -> `api-gateway-cluster-ip-service:8080`. |
+| `apply_ansible_ingress` | `true` | `true` applies Ansible's Ingress (`flowery-web`); pass `-e apply_ansible_ingress=false` if an external Ingress (e.g. `terraform/k8s/ingress.yaml`) owns routing. |
 | `ingress_rate_limit_rps` / `ingress_rate_limit_burst_multiplier` | `10` / `2` | `ingress-nginx` `/api` rate limit (`10 rps`, burst `20`, returns `503` above burst). |
 | `use_rds` | `true` | `true` skips `k8s/sqlserver-*.yaml`, reads RDS credentials from AWS Secrets Manager (`no_log: true`), and creates Secret `flowery-rds`. Ignored in `local_test`. |
 | `apply_monitoring` | `false` | `true` creates namespace `monitoring` and applies the explicit 17-file `k8s/monitoring/` list (includes cluster-scoped RBAC). |
@@ -278,6 +287,7 @@ Internet (NLB) or localhost port-forward (kind NodePort)
 4. **Monitoring**: Run `k8s/monitoring/` in-cluster (requires EBS CSI + node sizing bump) or use CloudWatch / Amazon Managed Prometheus?
 5. **Jenkins EC2 management**: Should Ansible also configure the Jenkins EC2 host created by `terraform/jenkins.tf`?
 6. **Domain and HTTPS**: Which domain will populate `var.domain_name` in Terraform and how will ACM DNS validation be managed?
+7. **Ingress ownership and `/api` health check path**: Who owns the ALB `Ingress` — Ansible (`roles/flowery_k8s/templates/ingress-alb.yml.j2`, `Ingress/flowery-web`) or `terraform/k8s/ingress.yaml` (`Ingress/flowery`, requiring `-e apply_ansible_ingress=false`)? If `terraform/k8s/ingress.yaml` is used, how should the `/api` target-group health check path be configured (currently defaults to `/` instead of `/health` on `api-gateway-cluster-ip-service:8080` — unverified on AWS)?
 
 ---
 

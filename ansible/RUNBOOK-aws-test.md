@@ -86,7 +86,7 @@ teardown order at the end so no billable resources are left behind.
 ## 4. Known Blockers to Fix BEFORE Running Ansible
 
 Review [`proposed-changes/README.md`](proposed-changes/README.md). Resolve all
-four blockers below before running Ansible `--tags app`:
+blockers below before running Ansible `--tags app`:
 
 - [ ] **IRSA trust must be `flowery:flowery-app`** —
   [`proposed-changes/terraform-irsa-and-cluster.md`](proposed-changes/terraform-irsa-and-cluster.md)
@@ -127,6 +127,15 @@ four blockers below before running Ansible `--tags app`:
   # Edit vars/vault.prod.yml with real credentials (never commit; never use vars/vault.yml or vars/vault.yml.example)
   ansible-vault encrypt vars/vault.prod.yml
   ```
+- [ ] **Single Ingress owner (never apply both Ingresses)** —
+  [`proposed-changes/terraform-k8s-ingress-yaml.md`](proposed-changes/terraform-k8s-ingress-yaml.md):
+  Only **one** Ingress must own traffic. Applying both
+  `terraform/k8s/ingress.yaml` (`Ingress/flowery`) and Ansible's default
+  `Ingress/flowery-web` provisions **two separate internet-facing ALBs** (double
+  cost). Either let Ansible own Ingress (default — do **not** apply
+  `terraform/k8s/ingress.yaml`), or pass `-e apply_ansible_ingress=false` on
+  Step 5.4 if using `terraform/k8s/ingress.yaml` (note its `/api` target-group
+  health check path is still unverified on AWS).
 
 ---
 
@@ -195,7 +204,8 @@ pass `-e aws_profile=NAME` to `ansible-playbook` (and `--profile NAME` to
     ```
   - All pods in `flowery` (`redis`, `rabbitmq`, 5 backend `.NET` services,
     `api-gateway`, `frontend`) are `Running` / `Ready` with zero crash-loops.
-  - `Ingress/flowery-web` received an ALB DNS hostname.
+  - `Ingress/flowery-web` received an ALB DNS hostname (or skipped when
+    `-e apply_ansible_ingress=false` is used).
 
 ---
 
@@ -207,6 +217,9 @@ pass `-e aws_profile=NAME` to `ansible-playbook` (and `--profile NAME` to
   kubectl get pods -n flowery -o wide
 
   # 2. Ingress resource and ALB hostname
+  #    Default (Ansible Ingress): query 'flowery-web'.
+  #    If terraform/k8s/ingress.yaml was used (-e apply_ansible_ingress=false),
+  #    replace 'flowery-web' below with 'flowery' (Ingress/flowery).
   kubectl get ingress -n flowery
   ALB_HOST="$(kubectl get ingress flowery-web -n flowery \
     -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
@@ -232,6 +245,16 @@ pass `-e aws_profile=NAME` to `ansible-playbook` (and `--profile NAME` to
 > costing money**.
 
 - [ ] **Step 7.1 — Delete Kubernetes workloads & ALB cleanly via Ansible**:
+  First, check that no leftover Ingress remains in the `default` namespace from
+  older (pre-`a5f7b7d`) applies of `terraform/k8s/ingress.yaml` — delete it
+  *before* running `eks-destroy.yml` while `aws-load-balancer-controller` is
+  still active:
+  ```bash
+  kubectl get ingress -n default
+  # If 'flowery' is present in 'default', remove it first so its ALB is deleted:
+  # kubectl delete ingress flowery -n default
+  ```
+  Then run `eks-destroy.yml`:
   ```bash
   cd ansible
   ansible-playbook eks-destroy.yml
@@ -294,7 +317,7 @@ Calculator / Cost Explorer for current `us-east-1` rates):
   internet-facing ALB ENIs.
 - **AWS Application Load Balancer (ALB)** *(or NLB if `ingress_controller=nginx`)*:
   Hourly load balancer charge + Load Balancer Capacity Unit (LCU) usage while
-  `Ingress/flowery-web` exists.
+  `Ingress/flowery-web` (or `Ingress/flowery`) exists.
 - **Amazon RDS for SQL Server Express (`flowery-db`)**: Hourly DB instance
   charge (`db.t3.micro` or configured class) + allocated DB storage + backup
   storage beyond allowance.
