@@ -1,0 +1,95 @@
+---
+# Removes Ansible-managed K8s resources (app namespace, optional monitoring,
+# ingress controller). Never deletes the EKS cluster unless create_cluster=true
+# (Terraform owns EKS). App namespace is deleted BEFORE the ingress controller
+# so AWS cleans up ALBs/NLBs cleanly without orphaned resources or finalizers.
+- name: Destroy Ansible-managed Flowery resources on EKS
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/eks.yml
+  vars:
+    preflight_require_cluster_context: true
+    preflight_skip_secrets_validation: true
+  environment:
+    AWS_PROFILE: >-
+      {{ omit if (local_test | bool) else (aws_profile | default(omit, true)) }}
+    AWS_DEFAULT_REGION: "{{ aws_region }}"
+  pre_tasks:
+    - name: Run preflight checks and load Terraform outputs
+      ansible.builtin.import_tasks: tasks/preflight.yml
+      tags: [always]
+  tasks:
+    - name: Delete application namespace first (allows LB cleanup)
+      kubernetes.core.k8s:
+        kind: Namespace
+        name: "{{ app_namespace }}"
+        state: absent
+        wait: true
+
+    - name: Delete monitoring namespace when apply_monitoring is true
+      kubernetes.core.k8s:
+        kind: Namespace
+        name: "{{ monitoring_namespace }}"
+        state: absent
+        wait: true
+      when: apply_monitoring | default(false) | bool
+
+    - name: Delete cluster-scoped monitoring ClusterRoleBindings
+      kubernetes.core.k8s:
+        api_version: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        name: "{{ item }}"
+        state: absent
+      loop:
+        - prometheus-discovery
+        - kube-state-metrics
+      when: apply_monitoring | default(false) | bool
+
+    - name: Delete cluster-scoped monitoring ClusterRoles
+      kubernetes.core.k8s:
+        api_version: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        name: "{{ item }}"
+        state: absent
+      loop:
+        - prometheus-discovery
+        - kube-state-metrics
+      when: apply_monitoring | default(false) | bool
+
+    - name: Remove ingress-nginx Helm release if present
+      kubernetes.core.helm:
+        name: ingress-nginx
+        release_namespace: "{{ ingress_namespace }}"
+        state: absent
+        wait: true
+
+    - name: Delete ingress-nginx namespace if present
+      kubernetes.core.k8s:
+        kind: Namespace
+        name: "{{ ingress_namespace }}"
+        state: absent
+        wait: true
+
+    - name: Remove AWS Load Balancer Controller release after Ingress cleanup
+      kubernetes.core.helm:
+        name: "{{ alb_controller_release }}"
+        release_namespace: "{{ alb_controller_namespace }}"
+        state: absent
+        wait: true
+      when:
+        - flowery_ingress_controller == 'alb'
+        - not (local_test | bool)
+
+    - name: Delete EKS cluster (only when create_cluster=true)
+      ansible.builtin.command: >
+        eksctl delete cluster --name {{ eks_cluster_name }}
+        --region {{ aws_region }}
+        {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+        --wait
+      changed_when: true
+      when:
+        - create_cluster | default(false) | bool
+        - not (local_test | bool)

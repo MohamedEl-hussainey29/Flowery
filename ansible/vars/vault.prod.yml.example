@@ -1,0 +1,43 @@
+---
+# =============================================================================
+# PRODUCTION / AWS EKS VAULT TEMPLATE (DO NOT COMMIT REAL SECRETS)
+# =============================================================================
+# Copy to vars/vault.prod.yml (gitignored), replace every REPLACE_WITH_*
+# placeholder with real credentials, and encrypt with ansible-vault
+# (never run a real cluster with vars/vault.yml):
+#   cp vars/vault.prod.yml.example vars/vault.prod.yml
+#   # replace all REPLACE_WITH_* values (MSSQL_SA_PASSWORD must be >= 8 chars,
+#   # have >= 3 of upper/lower/digit/symbol, and contain NO ';' or '=';
+#   # Jwt__SecretKey must be >= 32 chars)
+#   ansible-vault encrypt vars/vault.prod.yml
+#
+# Run with:
+#   ansible-playbook eks.yml -e @vars/vault.prod.yml --ask-vault-pass
+# =============================================================================
+
+# Populates K8s Secret 'flowery-secrets' (required by k8s/*-deployment.yaml)
+k8s_secrets:
+  MSSQL_SA_PASSWORD: "REPLACE_WITH_STRONG_SA_PASSWORD"
+  RabbitMq__Username: "flowerapp"
+  RabbitMq__Password: "REPLACE_WITH_RABBITMQ_PASSWORD"
+  Jwt__SecretKey: "REPLACE_WITH_AT_LEAST_32_CHAR_JWT_SECRET_KEY"
+  Otp__PepperSecret: "REPLACE_WITH_32_BYTE_HEX_PEPPER_SECRET"
+  Email__SmtpHost: "smtp.example.com"
+  Email__SenderEmail: "no-reply@floweapp.com"
+  Email__Username: "REPLACE_WITH_SMTP_USER"
+  Email__Password: "REPLACE_WITH_SMTP_PASSWORD"
+  Geocoding__ApiKey: "REPLACE_WITH_GOOGLE_MAPS_API_KEY"
+  Stripe__SecretKey: "REPLACE_WITH_STRIPE_SECRET_KEY"
+  Stripe__WebhookSecret: "REPLACE_WITH_STRIPE_WEBHOOK_SECRET"
+
+# Populates K8s Secret 'firebase-credentials' (mounted by identity-deployment)
+# at /firebase/firebase-service-account.json. Replace with real JSON contents.
+firebase_credentials_json: |
+  {
+    "type": "service_account",
+    "project_id": "REPLACE_WITH_PROJECT_ID",
+    "private_key_id": "REPLACE_WITH_KEY_ID",
+    "private_key": "REPLACE_WITH_PRIVATE_KEY_PEM",
+    "client_email": "firebase@REPLACE_WITH_PROJECT_ID.iam.gserviceaccount.com",
+    "token_uri": "https://oauth2.googleapis.com/token"
+  }

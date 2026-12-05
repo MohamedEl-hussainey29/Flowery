@@ -1,0 +1,24 @@
+---
+# ---- General ----
+app_user: deploy
+app_dir: /opt/flowery
+repo_url: https://github.com/MohamedEl-hussainey29/Flowery.git
+repo_branch: main
+
+# ---- Nginx ----
+server_name: flowery.example.com        # change to your domain (or server IP)
+enable_ssl: false                       # true => Let's Encrypt via certbot
+letsencrypt_email: admin@example.com
+frontend_upstream_port: 5173
+gateway_upstream_port: 5000
+nginx_rate_limit: "10r/s"
+nginx_rate_burst: 20
+nginx_client_max_body_size: "10m"
+
+# ---- Firewall ----
+ufw_allowed_ports: [22, 80, 443]
+
+# ---- Backend .env overrides (keys must match backend/.env.example) ----
+backend_env_overrides: {}
+#  SA_PASSWORD: "{{ vault_sa_password }}"
+#  JWT_SECRET: "{{ vault_jwt_secret }}"

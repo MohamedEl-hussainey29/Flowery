@@ -1,0 +1,143 @@
+---
+# Secret-safe cluster diagnostics invoked when a wait/rollout block fails or
+# when pods remain NotReady. Never prints container env vars or pod logs.
+
+- name: Query pod statuses in application namespace for diagnostics
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ app_namespace }}"
+  register: flowery_k8s_diag_pods_raw
+  failed_when: false
+
+- name: Query recent events in application namespace for diagnostics
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Event
+    namespace: "{{ app_namespace }}"
+  register: flowery_k8s_diag_events_raw
+  failed_when: false
+
+- name: Format pod status breakdown and last 10 events (no secrets)
+  ansible.builtin.set_fact:
+    flowery_k8s_diag_pods: >-
+      {%- set rows = [] -%}
+      {%- for p in (flowery_k8s_diag_pods_raw.resources | default([])) -%}
+      {%-   set pname = p.metadata.name | default('unknown') -%}
+      {%-   set phase = p.status.phase | default('Unknown') -%}
+      {%-   set cstatuses = p.status.containerStatuses | default([]) -%}
+      {%-   set cinfo = [] -%}
+      {%-   for cs in cstatuses -%}
+      {%-     set st = cs.state | default({}) -%}
+      {%-     set last_st = cs.lastState | default({}) -%}
+      {%-     set w_reason = (st.waiting.reason | default(''))
+                             if ('waiting' in st) else '' -%}
+      {%-     set t_reason = (
+                st.terminated.reason
+                ~ '(exit=' ~ (st.terminated.exitCode | default('?')) ~ ')'
+              ) if ('terminated' in st) else (
+                (
+                  last_st.terminated.reason
+                  ~ '(last_exit='
+                  ~ (last_st.terminated.exitCode | default('?')) ~ ')'
+                ) if ('terminated' in last_st) else ''
+              ) -%}
+      {%-     set _ = cinfo.append({
+                'container': cs.name,
+                'ready': cs.ready | default(false),
+                'restarts': cs.restartCount | default(0),
+                'waiting': w_reason,
+                'terminated': t_reason
+              }) -%}
+      {%-   endfor -%}
+      {%-   set _ = rows.append({
+              'pod': pname,
+              'phase': phase,
+              'containers': cinfo
+            }) -%}
+      {%- endfor -%}
+      {{ rows }}
+    flowery_k8s_diag_events: >-
+      {%- set evs = [] -%}
+      {%- for e in (flowery_k8s_diag_events_raw.resources | default([])) -%}
+      {%-   set ts = e.lastTimestamp
+                     | default(e.eventTime
+                     | default(e.metadata.creationTimestamp
+                     | default(''), true), true) -%}
+      {%-   set obj = (e.involvedObject.kind | default('Obj')) ~ '/'
+                      ~ (e.involvedObject.name | default('unknown')) -%}
+      {%-   set _ = evs.append({
+              'ts': ts | string,
+              'line': '[' ~ (e.type | default('Normal')) ~ '] '
+                      ~ (e.reason | default('Event')) ~ ' (' ~ obj ~ '): '
+                      ~ (e.message | default(''))
+            }) -%}
+      {%- endfor -%}
+      {{ (evs | sort(attribute='ts') | map(attribute='line') | list)[-10:] }}
+
+- name: Infer likely failure cause and target pod for manual inspection
+  ansible.builtin.set_fact:
+    flowery_k8s_diag_target_pod: >-
+      {%- set bad = [] -%}
+      {%- for p in flowery_k8s_diag_pods -%}
+      {%-   set not_ready = (p.containers
+                             | selectattr('ready', 'equalto', false)
+                             | list | length > 0) -%}
+      {%-   if p.phase != 'Running'
+               or not_ready
+               or (p.containers | length == 0) -%}
+      {%-     set _ = bad.append(p.pod) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ bad[0] if (bad | length > 0) else '<pod-name>' }}
+    flowery_k8s_diag_cause: >-
+      {%- set reasons = [] -%}
+      {%- for p in flowery_k8s_diag_pods -%}
+      {%-   for c in p.containers -%}
+      {%-     if c.waiting %}{% set _ = reasons.append(c.waiting) %}{% endif -%}
+      {%-     if c.terminated -%}
+      {%-       set _ = reasons.append(c.terminated) -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {%- set rtxt = reasons | join(' ') -%}
+      {%- set etxt = flowery_k8s_diag_events | join(' ') -%}
+      {%- if 'ImagePullBackOff' in rtxt or 'ErrImagePull' in rtxt -%}
+      Image pull failed (Docker Hub rate limit, network/DNS issue, or bad tag).
+      {%- elif 'CreateContainerConfigError' in rtxt -%}
+      Missing Secret or ConfigMap key referenced by container env/volumes.
+      {%- elif 'sqlserver' in (flowery_k8s_diag_target_pod | default(''))
+               and ('CrashLoopBackOff' in rtxt or 'Error' in rtxt) -%}
+      SQL Server container exited (check MSSQL_SA_PASSWORD complexity or node
+      available memory >= 2Gi).
+      {%- elif 'CrashLoopBackOff' in rtxt or 'Error' in rtxt -%}
+      Application container crashed on startup (e.g. SQL Server / RabbitMQ /
+      Redis connection error during EF MigrateAsync, or invalid config).
+      {%- elif 'FailedScheduling' in etxt or 'Unbound' in etxt -%}
+      Pod stuck Pending (insufficient node CPU/memory or unbound PVC / missing
+      default StorageClass).
+      {%- else -%}
+      Rollout timed out before all pods reported Ready.
+      {%- endif -%}
+
+- name: Print pod phases, container reasons, and restart counts
+  ansible.builtin.debug:
+    var: flowery_k8s_diag_pods
+
+- name: Print last 10 events in namespace
+  ansible.builtin.debug:
+    var: flowery_k8s_diag_events
+
+- name: Fail with actionable root-cause summary and kubectl commands
+  ansible.builtin.fail:
+    msg: |-
+      {% set pod = flowery_k8s_diag_target_pod %}
+      {% set stage = flowery_k8s_diag_stage | default('rollout') %}
+      Deployment failed during {{ stage }}.
+      Likely cause: {{ flowery_k8s_diag_cause }}
+      Pod logs are NOT printed automatically because they may contain secrets.
+      Run these commands to inspect the failing pod:
+        kubectl -n {{ app_namespace }} get pods -o wide
+        kubectl -n {{ app_namespace }} describe pod {{ pod }}
+        kubectl -n {{ app_namespace }} logs {{ pod }} --all-containers
+        kubectl -n {{ app_namespace }} logs {{ pod }} --previous

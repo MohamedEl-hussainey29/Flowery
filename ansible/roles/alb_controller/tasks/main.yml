@@ -1,0 +1,59 @@
+---
+- name: Validate required inputs for AWS Load Balancer Controller
+  ansible.builtin.assert:
+    that:
+      - not (local_test | bool)
+      - eks_cluster_name | default('') | length > 0
+      - vpc_id | default('') | length > 0
+      - lb_controller_role_arn | default('') | length > 0
+    fail_msg: >-
+      Missing required Terraform outputs for aws-load-balancer-controller
+      (vpc_id and lb_controller_role_arn). Populate vars/terraform_outputs.yml
+      from 'terraform output' (see vars/terraform_outputs.yml.example) or pass
+      them via -e.
+
+- name: Check if AWS Load Balancer Controller release already exists
+  kubernetes.core.helm_info:
+    name: "{{ alb_controller_release }}"
+    release_namespace: "{{ alb_controller_namespace }}"
+  register: alb_controller_info
+
+- name: Skip install when AWS Load Balancer Controller already exists
+  ansible.builtin.debug:
+    msg: >-
+      Helm release '{{ alb_controller_release }}' already exists in
+      '{{ alb_controller_namespace }}' (status:
+      {{ alb_controller_info.status.status | default('present') }}); skipping.
+  when: alb_controller_info.status is defined
+
+- name: Add AWS EKS Helm chart repository
+  kubernetes.core.helm_repository:
+    name: eks
+    repo_url: "{{ alb_controller_chart_repo }}"
+  when: alb_controller_info.status is not defined
+
+- name: Install AWS Load Balancer Controller
+  kubernetes.core.helm:
+    name: "{{ alb_controller_release }}"
+    chart_ref: eks/aws-load-balancer-controller
+    chart_version: "{{ alb_controller_chart_version }}"
+    release_namespace: "{{ alb_controller_namespace }}"
+    wait: true
+    timeout: 10m
+    values:
+      clusterName: "{{ eks_cluster_name }}"
+      region: "{{ aws_region }}"
+      vpcId: "{{ vpc_id }}"
+      serviceAccount:
+        create: true
+        name: "{{ alb_controller_service_account }}"
+        annotations:
+          eks.amazonaws.com/role-arn: "{{ lb_controller_role_arn }}"
+  when: alb_controller_info.status is not defined
+
+- name: Wait for AWS Load Balancer Controller deployment rollout
+  ansible.builtin.command: >
+    kubectl rollout status deployment/{{ alb_controller_release }}
+    -n {{ alb_controller_namespace }} --timeout=180s
+  changed_when: false
+  when: not ansible_check_mode

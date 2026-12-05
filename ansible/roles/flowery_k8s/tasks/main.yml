@@ -1,0 +1,576 @@
+---
+# =============================================================================
+# Phase 1: Namespace, Secrets, ServiceAccount, and ConfigMap
+# =============================================================================
+- name: Create namespace
+  kubernetes.core.k8s:
+    kind: Namespace
+    name: "{{ app_namespace }}"
+    state: present
+
+- name: Create application secrets
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: flowery-secrets
+        namespace: "{{ app_namespace }}"
+      type: Opaque
+      stringData: "{{ k8s_secrets }}"
+  when: k8s_secrets | default({}) | length > 0
+  no_log: true
+
+- name: Check existing flowery-secrets when vault vars are omitted
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: flowery-secrets
+    namespace: "{{ app_namespace }}"
+  register: flowery_k8s_existing_secret
+  when: k8s_secrets | default({}) | length == 0
+
+- name: Ensure flowery-secrets exists in cluster
+  ansible.builtin.assert:
+    that:
+      - flowery_k8s_existing_secret.resources | length > 0
+    fail_msg: >-
+      Secret 'flowery-secrets' not found in '{{ app_namespace }}'.
+      Pass '-e @vars/vault.prod.yml --ask-vault-pass' for EKS (or
+      '-e @vars/vault.yml' for local kind).
+  when:
+    - k8s_secrets | default({}) | length == 0
+    - flowery_k8s_existing_secret is not skipped
+    - not ansible_check_mode
+
+- name: Create firebase-credentials secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: firebase-credentials
+        namespace: "{{ app_namespace }}"
+      type: Opaque
+      stringData:
+        firebase-service-account.json: "{{ firebase_credentials_json }}"
+  when: firebase_credentials_json | default('') | length > 0
+  no_log: true
+
+- name: Check existing firebase-credentials when vault var is omitted
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: firebase-credentials
+    namespace: "{{ app_namespace }}"
+  register: flowery_k8s_existing_firebase
+  when: firebase_credentials_json | default('') | length == 0
+
+- name: Ensure firebase-credentials exists in cluster
+  ansible.builtin.assert:
+    that:
+      - flowery_k8s_existing_firebase.resources | length > 0
+    fail_msg: >-
+      Secret 'firebase-credentials' not found in '{{ app_namespace }}'.
+      Set 'firebase_credentials_json' in vars/vault.prod.yml (or vars/vault.yml
+      for local kind).
+  when:
+    - firebase_credentials_json | default('') | length == 0
+    - flowery_k8s_existing_firebase is not skipped
+    - not ansible_check_mode
+
+# --- RDS Secret (from AWS Secrets Manager when use_rds=true & not local) ---
+- name: Validate required RDS outputs when use_rds is enabled
+  ansible.builtin.assert:
+    that:
+      - rds_endpoint | default('') | length > 0
+      - rds_secret_arn | default('') | length > 0
+    fail_msg: >-
+      use_rds=true requires non-empty rds_endpoint and rds_secret_arn.
+      Populate vars/terraform_outputs.yml from 'terraform output' (see
+      vars/terraform_outputs.yml.example), or pass '-e use_rds=false'.
+  when: flowery_use_rds | bool
+
+- name: Read RDS master credentials from AWS Secrets Manager
+  ansible.builtin.command: >
+    aws secretsmanager get-secret-value
+    --secret-id {{ rds_secret_arn }}
+    --region {{ aws_region }}
+    {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+    --query SecretString
+    --output text
+  changed_when: false
+  no_log: true
+  register: flowery_k8s_rds_secret_raw
+  when:
+    - flowery_use_rds | bool
+    - not ansible_check_mode
+
+- name: Create Kubernetes Secret flowery-rds from Secrets Manager
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ rds_k8s_secret_name }}"
+        namespace: "{{ app_namespace }}"
+      type: Opaque
+      stringData:
+        endpoint: "{{ rds_endpoint }}"
+        port: "{{ rds_port | string }}"
+        username: >-
+          {{ (flowery_k8s_rds_secret_raw.stdout | from_json).username }}
+        password: >-
+          {{ (flowery_k8s_rds_secret_raw.stdout | from_json).password }}
+  no_log: true
+  when:
+    - flowery_use_rds | bool
+    - not ansible_check_mode
+
+- name: Warn that k8s Deployments still hardcode in-cluster SQL Server
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: use_rds=true skipped k8s/sqlserver-*.yaml and created Secret
+      '{{ rds_k8s_secret_name }}', but k8s/*-deployment.yaml still hardcode
+      'Server=sqlserver-cluster-ip-service;User Id=sa'. Apply
+      ansible/proposed-changes/rds-connection-strings.md before pods can
+      connect to RDS.
+  when: flowery_use_rds | bool
+
+# --- Application ServiceAccount (S3 / IRSA) ---
+- name: Validate app_irsa_role_arn when not in local_test mode
+  ansible.builtin.assert:
+    that:
+      - app_irsa_role_arn | default('') | length > 0
+    fail_msg: >-
+      Missing required Terraform output 'app_irsa_role_arn'. Populate
+      vars/terraform_outputs.yml from 'terraform output' (see
+      vars/terraform_outputs.yml.example) or pass via -e.
+  when: not (local_test | bool)
+
+- name: Create application ServiceAccount with IRSA annotation
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ app_service_account_name }}"
+        namespace: "{{ app_namespace }}"
+        annotations: >-
+          {{
+            {'eks.amazonaws.com/role-arn': app_irsa_role_arn}
+            if (app_irsa_role_arn | default('') | length > 0)
+            else {}
+          }}
+
+- name: Warn about Terraform IRSA trust namespace mismatch
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: terraform/irsa.tf currently trusts 'default:flowery-app', while
+      this ServiceAccount is in namespace '{{ app_namespace }}' and Deployments
+      do not yet set serviceAccountName. See
+      ansible/proposed-changes/terraform-irsa-and-cluster.md and
+      ansible/proposed-changes/service-account.md.
+  when: not (local_test | bool)
+
+# --- Validate explicit manifest lists before applying any phase ---
+- name: Build combined explicit manifest list for validation
+  ansible.builtin.set_fact:
+    flowery_k8s_phase2_manifests: >-
+      {{
+        ([] if (flowery_use_rds | bool) else flowery_k8s_sqlserver_manifests)
+        + flowery_k8s_infra_manifests
+      }}
+    flowery_k8s_manifest_list: >-
+      {{
+        flowery_k8s_base_manifests
+        + ([] if (flowery_use_rds | bool) else flowery_k8s_sqlserver_manifests)
+        + flowery_k8s_infra_manifests
+        + flowery_k8s_app_manifests
+      }}
+  when: apply_repo_manifests | bool
+
+- name: Verify forbidden manifests are excluded from explicit lists
+  ansible.builtin.assert:
+    that:
+      - flowery_k8s_manifest_list |
+        select('search', '(^|/)ingress-service\.yaml$') | list | length == 0
+      - flowery_k8s_manifest_list |
+        select('search', '(^|/)secret\.yaml$') | list | length == 0
+      - flowery_k8s_manifest_list |
+        select('match', '^monitoring/') | list | length == 0
+      - (not (flowery_use_rds | bool)) or
+        (flowery_k8s_manifest_list |
+         select('search', '(^|/)sqlserver-') | list | length == 0)
+    fail_msg: >-
+      Manifest list contains a forbidden file (ingress-service.yaml,
+      secret.yaml, monitoring/*, or sqlserver-* when use_rds=true).
+  when: apply_repo_manifests | bool
+
+- name: Check that every manifest in the explicit list exists on disk
+  ansible.builtin.stat:
+    path: "{{ k8s_manifests_dir }}/{{ item }}"
+  loop: "{{ flowery_k8s_manifest_list }}"
+  loop_control:
+    label: "{{ item }}"
+  register: flowery_k8s_manifest_stats
+  when: apply_repo_manifests | bool
+
+- name: Assert all expected k8s manifests exist on disk
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+    fail_msg: >-
+      Expected manifest missing: {{ k8s_manifests_dir }}/{{ item.item }}
+  loop: "{{ flowery_k8s_manifest_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - apply_repo_manifests | bool
+    - flowery_k8s_manifest_stats is not skipped
+
+- name: Apply Phase 1 base manifests (ConfigMap)
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_manifests_dir }}/{{ item }}"
+    namespace: "{{ app_namespace }}"
+  loop: "{{ flowery_k8s_base_manifests }}"
+  loop_control:
+    label: "{{ item }}"
+  when: apply_repo_manifests | bool
+
+# =============================================================================
+# Phase 2: Backing Data Services (SQL Server when not RDS, Redis, RabbitMQ)
+# =============================================================================
+- name: Apply Phase 2 data services (SQL Server if non-RDS, Redis, RabbitMQ)
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_manifests_dir }}/{{ item }}"
+    namespace: "{{ app_namespace }}"
+  loop: "{{ flowery_k8s_phase2_manifests }}"
+  loop_control:
+    label: "{{ item }}"
+  when: apply_repo_manifests | bool
+
+- name: Wait for Phase 2 data services to become Ready before starting apps
+  when:
+    - apply_repo_manifests | bool
+    - not ansible_check_mode
+  block:
+    - name: Wait for SQL Server StatefulSet rollout
+      ansible.builtin.command: >
+        kubectl rollout status statefulset/sqlserver-stateful-set
+        -n {{ app_namespace }} --timeout=300s
+      changed_when: false
+      when: not (flowery_use_rds | bool)
+
+    - name: Wait for SQL Server pod condition Ready
+      ansible.builtin.command: >
+        kubectl wait --for=condition=Ready pod -l app=sqlserver
+        -n {{ app_namespace }} --timeout=120s
+      changed_when: false
+      when: not (flowery_use_rds | bool)
+
+    - name: Wait for Redis Deployment rollout
+      ansible.builtin.command: >
+        kubectl rollout status deployment/redis-deployment
+        -n {{ app_namespace }} --timeout=180s
+      changed_when: false
+
+    - name: Verify Redis accepts PING commands
+      ansible.builtin.command: >
+        kubectl exec -n {{ app_namespace }} deploy/redis-deployment
+        -- redis-cli ping
+      changed_when: false
+      register: flowery_k8s_redis_ping
+      until:
+        - flowery_k8s_redis_ping.rc == 0
+        - "'PONG' in (flowery_k8s_redis_ping.stdout | default(''))"
+      retries: 24
+      delay: 5
+
+    - name: Wait for RabbitMQ Deployment rollout
+      ansible.builtin.command: >
+        kubectl rollout status deployment/rabbitmq-deployment
+        -n {{ app_namespace }} --timeout=180s
+      changed_when: false
+
+    - name: Verify RabbitMQ AMQP port connectivity is Ready
+      ansible.builtin.command: >
+        kubectl exec -n {{ app_namespace }} deploy/rabbitmq-deployment
+        -- rabbitmq-diagnostics -q check_port_connectivity
+      changed_when: false
+      register: flowery_k8s_rmq_ready
+      until: flowery_k8s_rmq_ready.rc == 0
+      retries: 30
+      delay: 5
+  rescue:
+    - name: Set diagnostics stage for Phase 2 failure
+      ansible.builtin.set_fact:
+        flowery_k8s_diag_stage: >-
+          Phase 2 (backing services: SQL Server / Redis / RabbitMQ)
+
+    - name: Collect diagnostics and fail for Phase 2
+      ansible.builtin.include_tasks: collect_diagnostics.yml
+
+# =============================================================================
+# Phase 3: Application Deployments & Services (.NET microservices + Frontend)
+# =============================================================================
+- name: Apply Phase 3 application Deployments and Services
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_manifests_dir }}/{{ item }}"
+    namespace: "{{ app_namespace }}"
+  loop: "{{ flowery_k8s_app_manifests }}"
+  loop_control:
+    label: "{{ item }}"
+  when: apply_repo_manifests | bool
+
+- name: Wait for Phase 3 application Deployments to roll out and stabilize
+  when:
+    - apply_repo_manifests | bool
+    - not ansible_check_mode
+  block:
+    - name: Wait for each application Deployment rollout
+      ansible.builtin.command: >
+        kubectl rollout status deployment/{{ item }}
+        -n {{ app_namespace }} --timeout=300s
+      loop: "{{ flowery_k8s_app_deployments }}"
+      changed_when: false
+      register: flowery_k8s_deploy_rollout
+
+    - name: Pause briefly so probe-less .NET pods complete startup migrations
+      ansible.builtin.pause:
+        seconds: "{{ flowery_k8s_post_rollout_settle_seconds | int }}"
+
+    - name: Wait for all pods in namespace to report Ready
+      ansible.builtin.command: >
+        kubectl wait --for=condition=Ready pod --all
+        -n {{ app_namespace }} --timeout=120s
+      changed_when: false
+      when: >-
+        not (
+          (local_test | bool)
+          and (local_test_allow_not_ready | default(false) | bool)
+        )
+  rescue:
+    - name: Set diagnostics stage for Phase 3 failure
+      ansible.builtin.set_fact:
+        flowery_k8s_diag_stage: "Phase 3 (application Deployments rollout)"
+
+    - name: Collect diagnostics and fail for Phase 3
+      ansible.builtin.include_tasks: collect_diagnostics.yml
+
+# =============================================================================
+# Phase 4: Ansible-Managed Ingress (ALB or ingress-nginx; never repo ingress)
+# =============================================================================
+# Note: We render templates via lookup('ansible.builtin.template', ...) +
+# from_yaml_all instead of kubernetes.core.k8s's 'template:' parameter because
+# kubernetes.core's k8s.py action plugin directly accesses
+# self._templar.environment, which emits a deprecation warning on ansible-core
+# 2.19+/2.22 ("Direct access to the environment attribute is deprecated").
+- name: Wait for ingress-nginx controller to be ready
+  ansible.builtin.command: >
+    kubectl rollout status deployment/ingress-nginx-controller
+    -n {{ ingress_namespace }} --timeout=180s
+  changed_when: false
+  when:
+    - flowery_ingress_controller == 'nginx'
+    - apply_ansible_ingress | default(true) | bool
+    - not ansible_check_mode
+
+- name: Apply Phase 4 Ansible Ingress rules (Nginx -> frontend / gateway)
+  kubernetes.core.k8s:
+    state: present
+    definition: >-
+      {{
+        lookup('ansible.builtin.template', 'ingress.yml.j2')
+        | from_yaml_all | select | list
+      }}
+  when:
+    - flowery_ingress_controller == 'nginx'
+    - apply_ansible_ingress | default(true) | bool
+
+- name: Apply Phase 4 Ansible Ingress rules (ALB -> frontend / gateway)
+  kubernetes.core.k8s:
+    state: present
+    definition: >-
+      {{
+        lookup('ansible.builtin.template', 'ingress-alb.yml.j2')
+        | from_yaml_all | select | list
+      }}
+  when:
+    - flowery_ingress_controller == 'alb'
+    - apply_ansible_ingress | default(true) | bool
+
+- name: Wait for ALB Ingress address
+  kubernetes.core.k8s_info:
+    api_version: networking.k8s.io/v1
+    kind: Ingress
+    name: flowery-web
+    namespace: "{{ app_namespace }}"
+  register: flowery_k8s_alb_ingress
+  until: >-
+    (flowery_k8s_alb_ingress.resources | default([]) | length > 0) and
+    (flowery_k8s_alb_ingress.resources[0].status.loadBalancer.ingress
+    is defined)
+  retries: 30
+  delay: 10
+  when:
+    - flowery_ingress_controller == 'alb'
+    - apply_ansible_ingress | default(true) | bool
+    - not ansible_check_mode
+
+- name: Show ALB public address
+  ansible.builtin.debug:
+    msg: >-
+      {% set lb =
+      flowery_k8s_alb_ingress.resources[0].status.loadBalancer.ingress[0]
+      %}ALB DNS (point CNAME/ALIAS here): {{ lb.hostname | default(lb.ip) }}
+  when:
+    - flowery_ingress_controller == 'alb'
+    - apply_ansible_ingress | default(true) | bool
+    - not ansible_check_mode
+    - flowery_k8s_alb_ingress is not skipped
+
+# =============================================================================
+# Optional Monitoring Stack (k8s/monitoring/)
+# =============================================================================
+- name: Create monitoring namespace
+  kubernetes.core.k8s:
+    kind: Namespace
+    name: "{{ monitoring_namespace }}"
+    state: present
+  when: apply_monitoring | default(false) | bool
+  tags: [monitoring]
+
+- name: Warn about monitoring cluster-scoped RBAC and PVC prerequisites
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: k8s/monitoring/prometheus-rbac.yaml and kube-state-metrics.yaml
+      create cluster-scoped ClusterRoles and ClusterRoleBindings; Prometheus
+      and Grafana PVCs also require a default StorageClass (e.g. EBS CSI).
+  when: apply_monitoring | default(false) | bool
+  tags: [monitoring]
+
+- name: Check that every monitoring manifest exists
+  ansible.builtin.stat:
+    path: "{{ k8s_manifests_dir }}/{{ item }}"
+  loop: "{{ flowery_k8s_monitoring_manifests }}"
+  loop_control:
+    label: "{{ item }}"
+  register: flowery_k8s_monitoring_stats
+  when: apply_monitoring | default(false) | bool
+  tags: [monitoring]
+
+- name: Assert all expected monitoring manifests exist on disk
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+    fail_msg: >-
+      Expected monitoring manifest missing:
+      {{ k8s_manifests_dir }}/{{ item.item }}
+  loop: "{{ flowery_k8s_monitoring_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - apply_monitoring | default(false) | bool
+    - flowery_k8s_monitoring_stats is not skipped
+  tags: [monitoring]
+
+- name: Apply explicit k8s/monitoring manifests
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ k8s_manifests_dir }}/{{ item }}"
+  loop: "{{ flowery_k8s_monitoring_manifests }}"
+  loop_control:
+    label: "{{ item }}"
+  when: apply_monitoring | default(false) | bool
+  tags: [monitoring]
+
+# =============================================================================
+# Final Pods Summary & Readiness Gate
+# =============================================================================
+- name: Query all pods in application namespace for final summary
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ app_namespace }}"
+  register: flowery_k8s_final_pods
+  when: not ansible_check_mode
+
+- name: Build final pods readiness summary
+  ansible.builtin.set_fact:
+    flowery_k8s_pods_summary: >-
+      {%- set lines = [] -%}
+      {%- for p in (flowery_k8s_final_pods.resources | default([]))
+                   | sort(attribute='metadata.name') -%}
+      {%-   set cstatuses = p.status.containerStatuses | default([]) -%}
+      {%-   set rcount = cstatuses
+                         | selectattr('ready', 'equalto', true)
+                         | list | length -%}
+      {%-   set tcount = cstatuses | length -%}
+      {%-   set restarts = cstatuses
+                           | map(attribute='restartCount')
+                           | map('int') | sum -%}
+      {%-   set _ = lines.append(
+              p.metadata.name ~ ': phase=' ~ (p.status.phase | default('?'))
+              ~ ', ready=' ~ (rcount | string) ~ '/' ~ (tcount | string)
+              ~ ', restarts=' ~ (restarts | string)
+            ) -%}
+      {%- endfor -%}
+      {{ lines }}
+    flowery_k8s_not_ready_pods: >-
+      {%- set bad = [] -%}
+      {%- for p in (flowery_k8s_final_pods.resources | default([])) -%}
+      {%-   set phase = p.status.phase | default('Unknown') -%}
+      {%-   set cstatuses = p.status.containerStatuses | default([]) -%}
+      {%-   set unready = cstatuses
+                          | selectattr('ready', 'equalto', false)
+                          | list | length -%}
+      {%-   if phase != 'Succeeded'
+               and (phase != 'Running'
+                    or (cstatuses | length == 0)
+                    or unready > 0) -%}
+      {%-     set _ = bad.append(p.metadata.name) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ bad | sort }}
+  when: not ansible_check_mode
+
+- name: Pods summary
+  ansible.builtin.debug:
+    var: flowery_k8s_pods_summary
+  when: not ansible_check_mode
+
+- name: Warn about non-Ready pods when local_test_allow_not_ready is enabled
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: local_test_allow_not_ready=true; ignoring non-Ready pods:
+      {{ flowery_k8s_not_ready_pods }}
+  when:
+    - not ansible_check_mode
+    - flowery_k8s_not_ready_pods | length > 0
+    - local_test | bool
+    - local_test_allow_not_ready | default(false) | bool
+
+- name: Fail with diagnostics if any application pod is not Ready
+  when:
+    - not ansible_check_mode
+    - (flowery_k8s_final_pods.resources | default([]) | length == 0)
+      or (flowery_k8s_not_ready_pods | length > 0)
+    - not (
+        (local_test | bool)
+        and (local_test_allow_not_ready | default(false) | bool)
+      )
+  block:
+    - name: Set diagnostics stage for final pods summary check
+      ansible.builtin.set_fact:
+        flowery_k8s_diag_stage: >-
+          Final pods readiness check (not-ready pods:
+          {{ flowery_k8s_not_ready_pods }})
+
+    - name: Collect diagnostics and fail on non-Ready pods
+      ansible.builtin.include_tasks: collect_diagnostics.yml

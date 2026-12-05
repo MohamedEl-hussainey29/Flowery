@@ -1,0 +1,40 @@
+---
+# Connects to EKS (or creates it if create_cluster=true), installs the selected
+# ingress controller (ALB by default, or ingress-nginx), and deploys Flowery.
+# For local kind testing, pass '-e local_test=true'.
+- name: Configure EKS access, install ingress controller, and deploy Flowery
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/eks.yml
+  vars:
+    preflight_kubeconfig_will_update: >-
+      {{ 'cluster' in ansible_run_tags or 'all' in ansible_run_tags }}
+  environment:
+    AWS_PROFILE: >-
+      {{ omit if (local_test | bool) else (aws_profile | default(omit, true)) }}
+    AWS_DEFAULT_REGION: "{{ aws_region }}"
+  pre_tasks:
+    - name: Create local build dir
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.build"
+        state: directory
+        mode: "0755"
+      tags: [always]
+
+    - name: Run preflight checks and load Terraform outputs
+      ansible.builtin.import_tasks: tasks/preflight.yml
+      tags: [always]
+  roles:
+    - role: eks_cluster
+      tags: [cluster]
+    - role: alb_controller
+      when: flowery_ingress_controller == 'alb'
+      tags: [ingress]
+    - role: ingress_nginx
+      when: flowery_ingress_controller == 'nginx'
+      tags: [ingress]
+    - role: flowery_k8s
+      tags: [app]

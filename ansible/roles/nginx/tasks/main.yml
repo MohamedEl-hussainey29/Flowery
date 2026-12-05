@@ -1,0 +1,59 @@
+---
+- name: Install Nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+
+- name: Remove default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+
+- name: Deploy global tuning config (rate limit zone, gzip)
+  ansible.builtin.template:
+    src: flowery-global.conf.j2
+    dest: /etc/nginx/conf.d/flowery-global.conf
+    mode: "0644"
+  notify: Reload nginx
+
+- name: Deploy Flowery server block
+  ansible.builtin.template:
+    src: flowery.conf.j2
+    dest: /etc/nginx/sites-available/flowery.conf
+    mode: "0644"
+  notify: Reload nginx
+
+- name: Enable Flowery site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/flowery.conf
+    dest: /etc/nginx/sites-enabled/flowery.conf
+    state: link
+  notify: Reload nginx
+
+- name: Validate Nginx config
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Enable and start Nginx
+  ansible.builtin.service:
+    name: nginx
+    state: started
+    enabled: true
+
+- name: Flush handlers so Nginx is configured before certbot
+  ansible.builtin.meta: flush_handlers
+
+- name: Install certbot
+  ansible.builtin.apt:
+    name: [certbot, python3-certbot-nginx]
+    state: present
+  when: enable_ssl
+
+- name: Obtain Let's Encrypt certificate
+  ansible.builtin.command: >
+    certbot --nginx -d {{ server_name }}
+    --non-interactive --agree-tos -m {{ letsencrypt_email }} --redirect
+  args:
+    creates: "/etc/letsencrypt/live/{{ server_name }}/fullchain.pem"
+  when: enable_ssl

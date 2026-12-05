@@ -1,0 +1,11 @@
+# Managed by Ansible
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate={{ nginx_rate_limit }};
+
+gzip on;
+gzip_comp_level 5;
+gzip_min_length 256;
+gzip_vary on;
+gzip_types text/plain text/css application/json application/javascript
+           text/xml application/xml image/svg+xml;
+
+server_tokens off;

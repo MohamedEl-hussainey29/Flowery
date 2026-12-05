@@ -1,0 +1,101 @@
+---
+# Web (React SPA -> frontend-cluster-ip-service:80)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flowery-web
+  namespace: {{ app_namespace }}
+{% if enable_https | default(false) and app_host %}
+  annotations:
+    cert-manager.io/cluster-issuer: "{{ cert_manager_issuer | default('letsencrypt-prod') }}"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+{% endif %}
+spec:
+  ingressClassName: nginx
+{% if enable_https | default(false) and app_host %}
+  tls:
+    - hosts:
+        - {{ app_host }}
+      secretName: flowery-tls
+{% endif %}
+  rules:
+    - {% if app_host %}host: {{ app_host }}
+      {% endif %}http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ frontend_service_name }}
+                port:
+                  number: {{ frontend_service_port }}
+---
+# API -> YARP Gateway (api-gateway-cluster-ip-service:8080, rate limited)
+# Covers /api/identity, /api/catalog, /api/payment, /api/address-cart, /api/orders
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flowery-api
+  namespace: {{ app_namespace }}
+  annotations:
+    nginx.ingress.kubernetes.io/limit-rps: "{{ ingress_rate_limit_rps }}"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "{{ ingress_rate_limit_burst_multiplier | default(2) }}"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-body-size: "{{ ingress_body_size }}"
+{% if enable_https | default(false) and app_host %}
+    cert-manager.io/cluster-issuer: "{{ cert_manager_issuer | default('letsencrypt-prod') }}"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+{% endif %}
+spec:
+  ingressClassName: nginx
+{% if enable_https | default(false) and app_host %}
+  tls:
+    - hosts:
+        - {{ app_host }}
+      secretName: flowery-tls
+{% endif %}
+  rules:
+    - {% if app_host %}host: {{ app_host }}
+      {% endif %}http:
+        paths:
+          - path: {{ ingress_api_path | default('/api') }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ gateway_service_name }}
+                port:
+                  number: {{ gateway_service_port }}
+---
+# Stripe webhook (no rate limit, raw body buffering off for Stripe-Signature)
+# YARP maps /api/payment/{**catch-all} -> PaymentService POST /webhook
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flowery-webhook
+  namespace: {{ app_namespace }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+{% if enable_https | default(false) and app_host %}
+    cert-manager.io/cluster-issuer: "{{ cert_manager_issuer | default('letsencrypt-prod') }}"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+{% endif %}
+spec:
+  ingressClassName: nginx
+{% if enable_https | default(false) and app_host %}
+  tls:
+    - hosts:
+        - {{ app_host }}
+      secretName: flowery-tls
+{% endif %}
+  rules:
+    - {% if app_host %}host: {{ app_host }}
+      {% endif %}http:
+        paths:
+          - path: {{ ingress_webhook_path | default('/api/payment/webhook') }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ gateway_service_name }}
+                port:
+                  number: {{ gateway_service_port }}

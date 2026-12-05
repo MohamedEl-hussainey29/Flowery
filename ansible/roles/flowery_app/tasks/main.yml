@@ -1,0 +1,45 @@
+---
+- name: Clone / update Flowery repository
+  ansible.builtin.git:
+    repo: "{{ repo_url }}"
+    dest: "{{ app_dir }}"
+    version: "{{ repo_branch }}"
+    force: true
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Create backend/.env from .env.example (only if missing)
+  ansible.builtin.copy:
+    src: "{{ app_dir }}/backend/.env.example"
+    dest: "{{ app_dir }}/backend/.env"
+    remote_src: true
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
+    force: false
+
+- name: Apply .env overrides (secrets)
+  ansible.builtin.lineinfile:
+    path: "{{ app_dir }}/backend/.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop: "{{ backend_env_overrides | dict2items }}"
+  no_log: true
+
+- name: Build and start the full stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ app_dir }}"
+    build: always
+    state: present
+
+- name: Wait for API gateway port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ gateway_upstream_port }}"
+    timeout: 180
+
+- name: Wait for frontend port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ frontend_upstream_port }}"
+    timeout: 120

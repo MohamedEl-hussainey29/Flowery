@@ -1,0 +1,53 @@
+---
+- name: Add ingress-nginx Helm repo
+  kubernetes.core.helm_repository:
+    name: ingress-nginx
+    repo_url: https://kubernetes.github.io/ingress-nginx
+
+- name: Install ingress-nginx
+  kubernetes.core.helm:
+    name: ingress-nginx
+    chart_ref: ingress-nginx/ingress-nginx
+    chart_version: "{{ ingress_chart_version | default(omit, true) }}"
+    release_namespace: "{{ ingress_namespace }}"
+    create_namespace: true
+    wait: true
+    timeout: 10m
+    values:
+      controller:
+        replicaCount: "{{ (1 if (local_test | bool) else 2) | int }}"
+        service:
+          type: "{{ ingress_nginx_service_type }}"
+          annotations: >-
+            {{ {} if (local_test | bool) else ingress_nginx_lb_annotations }}
+        config:
+          use-gzip: "true"
+          server-tokens: "false"
+          proxy-body-size: "{{ ingress_body_size }}"
+          hsts: "true"
+
+- name: Get the load balancer address
+  kubernetes.core.k8s_info:
+    kind: Service
+    name: ingress-nginx-controller
+    namespace: "{{ ingress_namespace }}"
+  register: ingress_nginx_svc
+  until: ingress_nginx_svc.resources[0].status.loadBalancer.ingress is defined
+  retries: 30
+  delay: 10
+  when: not (local_test | bool)
+
+- name: Show public address
+  ansible.builtin.debug:
+    msg: >-
+      {% set lb = ingress_nginx_svc.resources[0].status.loadBalancer.ingress[0]
+      %}Point your DNS (CNAME) to: {{ lb.hostname | default(lb.ip) }}
+  when: not (local_test | bool)
+
+- name: Show local_test access instructions
+  ansible.builtin.debug:
+    msg: >-
+      local_test=true (NodePort): expose locally with
+      'kubectl -n {{ ingress_namespace }} port-forward
+      svc/ingress-nginx-controller 8080:80'
+  when: local_test | bool

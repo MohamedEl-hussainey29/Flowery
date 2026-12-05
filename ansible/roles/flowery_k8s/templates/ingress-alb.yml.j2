@@ -1,0 +1,72 @@
+---
+# Web (React SPA -> frontend-cluster-ip-service:80)
+# frontend/nginx.conf already proxies /api/ -> api-gateway-cluster-ip-service:8080,
+# so "/" alone reaches both SPA and API unless alb_route_api_directly is true.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flowery-web
+  namespace: {{ app_namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/group.name: flowery
+    alb.ingress.kubernetes.io/group.order: "20"
+    alb.ingress.kubernetes.io/healthcheck-path: /
+{% if acm_certificate_arn | default('') | length > 0 %}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: "{{ acm_certificate_arn }}"
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+{% else %}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+{% endif %}
+spec:
+  ingressClassName: alb
+  rules:
+    - {% if app_host %}host: {{ app_host }}
+      {% endif %}http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ frontend_service_name }}
+                port:
+                  number: {{ frontend_service_port }}
+{% if alb_route_api_directly | default(false) | bool %}
+---
+# Optional direct /api routing via ALB IngressGroup (separate /health target
+# group health check on api-gateway-cluster-ip-service:8080; higher priority
+# than flowery-web).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flowery-api
+  namespace: {{ app_namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/group.name: flowery
+    alb.ingress.kubernetes.io/group.order: "10"
+    alb.ingress.kubernetes.io/healthcheck-path: {{ gateway_health_path | default('/health') }}
+{% if acm_certificate_arn | default('') | length > 0 %}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: "{{ acm_certificate_arn }}"
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+{% else %}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+{% endif %}
+spec:
+  ingressClassName: alb
+  rules:
+    - {% if app_host %}host: {{ app_host }}
+      {% endif %}http:
+        paths:
+          - path: {{ ingress_api_path | default('/api') }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ gateway_service_name }}
+                port:
+                  number: {{ gateway_service_port }}
+{% endif %}

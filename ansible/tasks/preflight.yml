@@ -1,0 +1,100 @@
+---
+- name: Validate ingress_controller value
+  ansible.builtin.assert:
+    that:
+      - ingress_controller in ['alb', 'nginx']
+    fail_msg: >-
+      Invalid ingress_controller='{{ ingress_controller }}'.
+      Supported values are 'alb' and 'nginx'.
+
+- name: Disallow create_cluster when local_test is enabled
+  ansible.builtin.assert:
+    that:
+      - not ((local_test | bool) and (create_cluster | default(false) | bool))
+    fail_msg: >-
+      local_test=true cannot be combined with create_cluster=true.
+
+- name: Validate vault secrets and secretKeyRef coverage
+  ansible.builtin.import_tasks: validate_secrets.yml
+
+- name: Check whether vars/terraform_outputs.yml exists
+  ansible.builtin.stat:
+    path: "{{ terraform_outputs_file }}"
+  register: preflight_tf_outputs_stat
+  when: not (local_test | bool)
+
+- name: Load Terraform outputs from vars/terraform_outputs.yml
+  ansible.builtin.include_vars:
+    file: "{{ terraform_outputs_file }}"
+  when:
+    - not (local_test | bool)
+    - preflight_tf_outputs_stat.stat.exists | default(false)
+
+- name: Note missing vars/terraform_outputs.yml
+  ansible.builtin.debug:
+    msg: >-
+      {{ terraform_outputs_file }} not found; Terraform output values must be
+      passed via -e flags if required by selected roles. See
+      vars/terraform_outputs.yml.example.
+  when:
+    - not (local_test | bool)
+    - not (preflight_tf_outputs_stat.stat.exists | default(false))
+
+- name: Ensure Terraform cluster_name matches eks_cluster_name
+  ansible.builtin.assert:
+    that:
+      - (cluster_name | default('') | length == 0) or
+        (cluster_name == eks_cluster_name)
+    fail_msg: >-
+      Terraform output cluster_name='{{ cluster_name }}' does not match
+      eks_cluster_name='{{ eks_cluster_name }}' in vars/eks.yml.
+  when: not (local_test | bool)
+
+- name: Read current kubectl context
+  ansible.builtin.command: kubectl config current-context
+  register: preflight_kube_context
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Record trimmed kubectl context
+  ansible.builtin.set_fact:
+    preflight_context: >-
+      {{ preflight_kube_context.stdout | default('') | trim }}
+
+- name: Assert kubectl context starts with kind- when local_test is true
+  ansible.builtin.assert:
+    that:
+      - preflight_kube_context.rc == 0
+      - preflight_context is match('^kind-')
+    fail_msg: >-
+      local_test=true requires a kind-* kubectl context, but current context is
+      '{{ preflight_context | default('(none)', true) }}'. Run
+      'kubectl config use-context kind-<name>' first.
+  when: local_test | bool
+
+- name: Assert kubectl context is not kind- when local_test is false
+  ansible.builtin.assert:
+    that:
+      - not (preflight_context is match('^kind-'))
+    fail_msg: >-
+      local_test=false refuses to run against kind context
+      '{{ preflight_context }}'. Pass '-e local_test=true' for local testing or
+      switch kubectl context to EKS '{{ eks_cluster_name }}'.
+  when:
+    - not (local_test | bool)
+    - not (preflight_kubeconfig_will_update | default(false) | bool)
+
+- name: Assert kubectl context targets eks_cluster_name before destructive ops
+  ansible.builtin.assert:
+    that:
+      - preflight_kube_context.rc == 0
+      - ('cluster/' ~ eks_cluster_name) in preflight_context
+    fail_msg: >-
+      Refusing destructive action: current context '{{ preflight_context }}'
+      does not target EKS cluster '{{ eks_cluster_name }}'. Run
+      'aws eks update-kubeconfig --name {{ eks_cluster_name }}
+      --region {{ aws_region }}' first.
+  when:
+    - not (local_test | bool)
+    - preflight_require_cluster_context | default(false) | bool

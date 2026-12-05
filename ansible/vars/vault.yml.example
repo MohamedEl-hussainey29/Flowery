@@ -1,0 +1,42 @@
+---
+# =============================================================================
+# WARNING: LOCAL kind TESTING ONLY — NEVER USE THESE VALUES IN A REAL CLUSTER!
+# =============================================================================
+# These dummy values exist solely so `scripts/local-test.sh` (and manual local
+# `kind` runs with `-e local_test=true`) pass preflight validation and boot
+# SQL Server, RabbitMQ, and the .NET microservices out of the box.
+#
+# For real AWS EKS / staging / production deployments, start from
+# `vars/vault.prod.yml.example` instead and encrypt with `ansible-vault`
+# (never run a real cluster with `vars/vault.yml`):
+#   cp vars/vault.prod.yml.example vars/vault.prod.yml
+#   # edit vars/vault.prod.yml with real credentials
+#   ansible-vault encrypt vars/vault.prod.yml
+# =============================================================================
+
+# Populates K8s Secret 'flowery-secrets' (all 12 secretKeyRef keys in k8s/*.yaml)
+k8s_secrets:
+  MSSQL_SA_PASSWORD: "LocalKind#Sql2026!Pass"
+  RabbitMq__Username: "flowerapp"
+  RabbitMq__Password: "LocalKind#Rabbit2026!"
+  Jwt__SecretKey: "local-kind-only-dummy-jwt-signing-key-2026-do-not-use-in-prod"
+  Otp__PepperSecret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  Email__SmtpHost: "localhost"
+  Email__SenderEmail: "local-dev@flowery.invalid"
+  Email__Username: "local-smtp-user"
+  Email__Password: "local-smtp-dummy-password"
+  Geocoding__ApiKey: "local-kind-dummy-geocoding-key"
+  Stripe__SecretKey: "local-kind-dummy-stripe-secret-key"
+  Stripe__WebhookSecret: "local-kind-dummy-stripe-webhook-secret"
+
+# Populates K8s Secret 'firebase-credentials' (mounted by identity-deployment)
+# IdentityService catches dummy key errors in local container mode and skips FCM.
+firebase_credentials_json: |
+  {
+    "type": "service_account",
+    "project_id": "flowery-local-kind-dummy",
+    "private_key_id": "0000000000000000000000000000000000000000",
+    "private_key": "-----BEGIN PRIVATE KEY-----\nLOCAL_KIND_DUMMY_KEY_NOT_VALID\n-----END PRIVATE KEY-----\n",
+    "client_email": "firebase-local@flowery-local-kind-dummy.iam.gserviceaccount.com",
+    "token_uri": "https://oauth2.googleapis.com/token"
+  }

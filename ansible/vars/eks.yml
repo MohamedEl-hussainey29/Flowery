@@ -1,0 +1,184 @@
+---
+# ================= AWS / EKS =================
+# false = Terraform manages VPC/EKS/nodes; true = eksctl creates cluster
+create_cluster: false
+aws_region: us-east-1
+aws_profile: ""  # empty = default creds/SSO
+eks_cluster_name: flowery-eks
+eks_k8s_version: "1.37"
+
+# Worker nodes (used ONLY when create_cluster=true; mirrors terraform/eks.tf)
+eks_node_instance_type: t3.medium
+eks_node_min: 2
+eks_node_max: 4
+eks_node_desired: 2
+eks_node_volume_gb: 20
+
+# ================= Local testing (kind) =================
+# When true: requires a kind-* kubectl context, skips AWS/eksctl/ALB/Secrets
+# Manager, disables RDS, and forces ingress-nginx with NodePort.
+local_test: false
+# When false (default), fails if any app pod is not Ready after rollout.
+local_test_allow_not_ready: false
+
+# ================= Ingress Controller =================
+# Allowed values: "alb" (default, matches terraform/) or "nginx"
+ingress_controller: alb
+# Effective controller (local_test always forces nginx)
+flowery_ingress_controller: >-
+  {{ 'nginx' if (local_test | bool) else ingress_controller }}
+
+# --- AWS Load Balancer Controller (ingress_controller == "alb") ---
+alb_controller_release: aws-load-balancer-controller
+alb_controller_namespace: kube-system
+alb_controller_service_account: aws-load-balancer-controller
+alb_controller_chart_repo: https://aws.github.io/eks-charts
+# Pinned from https://aws.github.io/eks-charts/index.yaml (appVersion v3.7.1)
+alb_controller_chart_version: "3.7.1"
+# frontend/nginx.conf already proxies /api/ -> api-gateway-cluster-ip-service;
+# set true to bypass frontend nginx and route /api directly at the ALB.
+alb_route_api_directly: false
+
+# --- ingress-nginx (ingress_controller == "nginx" or local_test == true) ---
+ingress_namespace: ingress-nginx
+# The Kubernetes community ingress-nginx controller was announced as retired:
+# best-effort maintenance until March 2026, with no releases, bug fixes or
+# security patches afterwards. Existing deployments keep working.
+# Source: https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/
+ingress_chart_version: "4.15.1"
+ingress_rate_limit_rps: 10
+ingress_rate_limit_burst_multiplier: 2
+ingress_body_size: "10m"
+ingress_nginx_service_type: >-
+  {{ 'NodePort' if (local_test | bool) else 'LoadBalancer' }}
+ingress_nginx_lb_annotations:
+  service.beta.kubernetes.io/aws-load-balancer-type: nlb
+  # yamllint disable-line rule:line-length
+  service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+
+# ================= Optional HTTPS (nginx + cert-manager) =================
+# For ALB HTTPS, set acm_certificate_arn (from Terraform outputs) instead.
+enable_https: false                  # set true + app_host for Let's Encrypt
+cert_manager_issuer: letsencrypt-prod
+
+# ================= RDS & IRSA =================
+# true because terraform/rds.tf provisions RDS SQL Server; local_test forces
+# in-cluster SQL Server regardless of use_rds.
+use_rds: true
+flowery_use_rds: "{{ (use_rds | bool) and not (local_test | bool) }}"
+rds_k8s_secret_name: flowery-rds
+rds_port: 1433
+
+# ServiceAccount annotated with app_irsa_role_arn in app_namespace
+app_service_account_name: flowery-app
+
+# ================= Monitoring =================
+# When true, applies k8s/monitoring/ (includes cluster-scoped RBAC).
+apply_monitoring: false
+monitoring_namespace: monitoring
+
+# ================= Terraform outputs =================
+# Real file is gitignored; see vars/terraform_outputs.yml.example.
+terraform_outputs_file: "{{ playbook_dir }}/vars/terraform_outputs.yml"
+vpc_id: ""
+cluster_name: ""
+rds_endpoint: ""
+rds_secret_arn: ""
+s3_bucket: ""
+app_irsa_role_arn: ""
+lb_controller_role_arn: ""
+acm_certificate_arn: ""
+jenkins_public_ip: ""
+acm_validation_records: []
+
+# ================= Flowery app =================
+app_namespace: flowery
+# Local k8s/ directory in this monorepo (read-only; never clones remote main)
+k8s_manifests_dir: "{{ playbook_dir }}/../k8s"
+apply_repo_manifests: true           # apply explicit manifest list from k8s/
+apply_ansible_ingress: true          # apply Ansible Ingress (alb/nginx)
+# App Deployments currently lack readinessProbes, so wait briefly after rollout
+# before asserting pod readiness / zero CrashLoopBackOff restarts.
+flowery_k8s_post_rollout_settle_seconds: 15
+
+# Real Kubernetes Service names/ports from k8s/*-cluster-ip-service.yaml
+frontend_service_name: frontend-cluster-ip-service
+frontend_service_port: 80
+gateway_service_name: api-gateway-cluster-ip-service
+gateway_service_port: 8080
+gateway_health_path: /health
+
+# Real YARP routes (backend/src/ApiGateway/Configuration/ProxyConfiguration.cs)
+# PaymentService maps /webhook behind YARP prefix /api/payment/{**catch-all}
+ingress_api_path: /api
+ingress_webhook_path: /api/payment/webhook
+
+# Public hostname ("" = match any host / use LB DNS)
+app_host: ""
+
+# Explicit phased manifest lists under k8s/ (never includes ingress-service.yaml
+# or any secret.yaml; sqlserver-* skipped when flowery_use_rds is true;
+# monitoring/* applied only when apply_monitoring is true).
+flowery_k8s_base_manifests:
+  - configmap.yaml
+
+flowery_k8s_sqlserver_manifests:
+  - sqlserver-pvc.yaml
+  - sqlserver-headless-service.yaml
+  - sqlserver-cluster-ip-service.yaml
+  - sqlserver-stateful-set.yaml
+
+flowery_k8s_infra_manifests:
+  - redis-deployment.yaml
+  - redis-cluster-ip-service.yaml
+  - rabbitmq-deployment.yaml
+  - rabbitmq-cluster-ip-service.yaml
+
+flowery_k8s_app_manifests:
+  - identity-deployment.yaml
+  - identity-cluster-ip-service.yaml
+  - catalog-deployment.yaml
+  - catalog-cluster-ip-service.yaml
+  - payment-deployment.yaml
+  - payment-cluster-ip-service.yaml
+  - address-cart-deployment.yaml
+  - address-cart-cluster-ip-service.yaml
+  - orders-deployment.yaml
+  - orders-cluster-ip-service.yaml
+  - api-gateway-deployment.yaml
+  - api-gateway-cluster-ip-service.yaml
+  - frontend-deployment.yaml
+  - frontend-cluster-ip-service.yaml
+
+flowery_k8s_app_deployments:
+  - identity-deployment
+  - catalog-deployment
+  - payment-deployment
+  - address-cart-deployment
+  - orders-deployment
+  - api-gateway-deployment
+  - frontend-deployment
+
+flowery_k8s_monitoring_manifests:
+  - monitoring/prometheus-rbac.yaml
+  - monitoring/kube-state-metrics.yaml
+  - monitoring/node-exporter.yaml
+  - monitoring/prometheus-configmap.yaml
+  - monitoring/prometheus-alert-rules.yaml
+  - monitoring/prometheus-pvc.yaml
+  - monitoring/prometheus-deployment.yaml
+  - monitoring/prometheus-service.yaml
+  - monitoring/alertmanager-config.yaml
+  - monitoring/alertmanager-deployment.yaml
+  - monitoring/alertmanager-service.yaml
+  - monitoring/grafana-datasource-configmap.yaml
+  - monitoring/grafana-dashboard-provider-configmap.yaml
+  - monitoring/grafana-dashboard-configmap.yaml
+  - monitoring/grafana-pvc.yaml
+  - monitoring/grafana-deployment.yaml
+  - monitoring/grafana-service.yaml
+
+# Secrets created in namespace 'flowery' (use vars/vault.prod.yml on EKS,
+# or vars/vault.yml for local kind; see *.example templates).
+k8s_secrets: {}
+firebase_credentials_json: ""

@@ -1,0 +1,13 @@
+---
+- name: Provision and deploy Flowery
+  hosts: flowery_servers
+  become: true
+  roles:
+    - role: common
+      tags: [common]
+    - role: docker
+      tags: [docker]
+    - role: flowery_app
+      tags: [app]
+    - role: nginx
+      tags: [nginx]

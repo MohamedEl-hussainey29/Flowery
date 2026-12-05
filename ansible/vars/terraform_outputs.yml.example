@@ -1,0 +1,34 @@
+---
+# Copy to vars/terraform_outputs.yml (gitignored in ansible/.gitignore) or
+# generate directly from Terraform outputs (run from ansible/):
+#
+#   terraform -chdir=../terraform output -json | python3 -c \
+#     'import json, sys, yaml; print("---"); print(yaml.safe_dump(
+#       {k: v["value"] for k, v in json.load(sys.stdin).items()},
+#       sort_keys=False))' > vars/terraform_outputs.yml
+#
+# Every key below matches an output in terraform/outputs.tf.
+# Playbooks auto-load vars/terraform_outputs.yml when present (unless
+# local_test=true) and fail with a clear message if required values are empty.
+
+# Required when ingress_controller == "alb" (not local_test)
+vpc_id: ""
+lb_controller_role_arn: ""
+
+# Optional check: if non-empty, must match eks_cluster_name in vars/eks.yml
+cluster_name: "flowery-eks"
+
+# Required when use_rds == true (not local_test)
+rds_endpoint: ""
+rds_secret_arn: ""
+
+# Required when not local_test (annotates ServiceAccount flowery-app)
+app_irsa_role_arn: ""
+
+# Optional: non-empty enables HTTPS (443) + HTTP->HTTPS redirect on ALB
+acm_certificate_arn: ""
+
+# Informational outputs from terraform/outputs.tf
+s3_bucket: ""
+jenkins_public_ip: ""
+acm_validation_records: []

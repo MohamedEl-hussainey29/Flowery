@@ -1,0 +1,128 @@
+---
+- name: Check required Kubernetes CLI tools exist on this machine
+  ansible.builtin.command: "which {{ item }}"
+  loop: [kubectl, helm]
+  changed_when: false
+  register: eks_cluster_k8s_tools
+  failed_when: eks_cluster_k8s_tools.rc != 0
+
+- name: Check AWS CLI exists when not in local_test mode
+  ansible.builtin.command: which aws
+  changed_when: false
+  register: eks_cluster_aws_tool
+  failed_when: eks_cluster_aws_tool.rc != 0
+  when: not (local_test | bool)
+
+- name: Check eksctl exists when create_cluster is enabled
+  ansible.builtin.command: which eksctl
+  changed_when: false
+  register: eks_cluster_eksctl
+  failed_when: eks_cluster_eksctl.rc != 0
+  when:
+    - create_cluster | default(false) | bool
+    - not (local_test | bool)
+
+- name: Verify AWS credentials
+  ansible.builtin.command: >
+    aws sts get-caller-identity
+    {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+  changed_when: false
+  register: eks_cluster_caller
+  when: not (local_test | bool)
+
+# --- Path A: Terraform created EKS (default: create_cluster=false) ---
+- name: Verify Terraform-managed EKS cluster exists
+  ansible.builtin.command: >
+    aws eks describe-cluster
+    --name {{ eks_cluster_name }}
+    --region {{ aws_region }}
+    {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+    --query cluster.status
+    --output text
+  changed_when: false
+  register: eks_cluster_describe
+  when:
+    - not (create_cluster | default(false) | bool)
+    - not (local_test | bool)
+
+- name: Ensure Terraform-managed EKS cluster is ACTIVE
+  ansible.builtin.assert:
+    that:
+      - eks_cluster_describe.stdout | trim == "ACTIVE"
+    fail_msg: >-
+      EKS cluster '{{ eks_cluster_name }}' is not ACTIVE
+      (status: {{ eks_cluster_describe.stdout | default('missing') }}).
+      Ensure Terraform has provisioned it first.
+  when:
+    - not (create_cluster | default(false) | bool)
+    - not (local_test | bool)
+    - eks_cluster_describe is not skipped
+
+# --- Path B: Optional fallback when create_cluster=true ---
+- name: Render eksctl cluster config
+  ansible.builtin.template:
+    src: cluster.yml.j2
+    dest: "{{ playbook_dir }}/.build/cluster.yml"
+    mode: "0644"
+  when:
+    - create_cluster | default(false) | bool
+    - not (local_test | bool)
+
+- name: Check if eksctl cluster already exists
+  ansible.builtin.command: >
+    eksctl get cluster --name {{ eks_cluster_name }}
+    --region {{ aws_region }}
+    {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+  register: eks_cluster_check
+  changed_when: false
+  failed_when: false
+  when:
+    - create_cluster | default(false) | bool
+    - not (local_test | bool)
+
+- name: Create EKS cluster with eksctl (takes ~15-20 min)
+  ansible.builtin.command: >
+    eksctl create cluster -f {{ playbook_dir }}/.build/cluster.yml
+    {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+  changed_when: true
+  when:
+    - create_cluster | default(false) | bool
+    - not (local_test | bool)
+    - eks_cluster_check is not skipped
+    - eks_cluster_check.rc != 0
+
+# --- Common steps: kubeconfig + context check + node readiness ---
+- name: Write kubeconfig for the EKS cluster
+  ansible.builtin.command: >
+    aws eks update-kubeconfig --name {{ eks_cluster_name }}
+    --region {{ aws_region }}
+    {% if aws_profile | default('') %}--profile {{ aws_profile }}{% endif %}
+  changed_when: false
+  when: not (local_test | bool)
+
+- name: Read active kubectl context after kubeconfig update
+  ansible.builtin.command: kubectl config current-context
+  changed_when: false
+  check_mode: false
+  register: eks_cluster_context
+  when:
+    - not (local_test | bool)
+    - not ansible_check_mode
+
+- name: Verify kubectl context targets EKS and not kind
+  ansible.builtin.assert:
+    that:
+      - not ((eks_cluster_context.stdout | trim) is match('^kind-'))
+      - ('cluster/' ~ eks_cluster_name) in (eks_cluster_context.stdout | trim)
+    fail_msg: >-
+      Expected EKS context for '{{ eks_cluster_name }}', got
+      '{{ eks_cluster_context.stdout | trim }}'.
+  when:
+    - not (local_test | bool)
+    - not ansible_check_mode
+    - eks_cluster_context is not skipped
+
+- name: Wait until all worker nodes are Ready
+  ansible.builtin.command: >
+    kubectl wait --for=condition=Ready nodes --all --timeout=300s
+  changed_when: false

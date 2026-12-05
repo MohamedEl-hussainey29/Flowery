@@ -1,0 +1,7 @@
+.build/
+group_vars/vault.yml
+vars/vault.yml
+vars/vault.prod.yml
+vars/terraform_outputs.yml
+vars/*.old
+*.Identifier
