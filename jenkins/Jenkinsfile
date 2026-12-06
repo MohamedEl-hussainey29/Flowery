@@ -7,7 +7,7 @@ pipeline {
         TARGET_BRANCH   = "main"
         AWS_REGION      = "us-east-1"
         EKS_CLUSTER     = "flowery-eks"
-        DEPLOY_ENABLED  = "false"
+        DEPLOY_ENABLED  = "true"
     }
 
     stages {
@@ -91,40 +91,52 @@ pipeline {
             }
         }
 
-        stage('5. Deploy to AWS EKS (CD)') {
-            when {
-                allOf {
-                    expression { return env.BRANCH_NAME == env.TARGET_BRANCH || env.GIT_BRANCH?.endsWith(env.TARGET_BRANCH) }
-                    environment name: 'DEPLOY_ENABLED', value: 'true'
-                }
-            }
-            steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'aws-eks-credentials',
-                    usernameVariable: 'AWS_ACCESS_KEY_ID',
-                    passwordVariable: 'AWS_SECRET_ACCESS_KEY'
-                )]) {
-                    sh """
-                        export AWS_DEFAULT_REGION=${AWS_REGION}
-                        echo "Connecting to EKS cluster: ${EKS_CLUSTER}..."
-                        aws eks update-kubeconfig --region ${AWS_REGION} --name ${EKS_CLUSTER}
+       stage('5. Deploy to AWS EKS (CD)') {
+         when {
+             allOf {
+                 expression { return env.BRANCH_NAME == env.TARGET_BRANCH || env.GIT_BRANCH?.endsWith(env.TARGET_BRANCH) }
+                 environment name: 'DEPLOY_ENABLED', value: 'true'
+             }
+         }
+         steps {
+             withCredentials([
+                 usernamePassword(
+                     credentialsId: 'aws-eks-credentials',
+                     usernameVariable: 'AWS_ACCESS_KEY_ID',
+                     passwordVariable: 'AWS_SECRET_ACCESS_KEY'
+                 ),
+                 file(credentialsId: 'secrets', variable: 'K8S_SECRET_FILE'),
+                 file(credentialsId: 'firebase-service-account', variable: 'FIREBASE_FILE')
+             ]) {
+                 sh """
+                     export AWS_DEFAULT_REGION=${AWS_REGION}
+                     echo "Connecting to EKS cluster: ${EKS_CLUSTER}..."
+                     aws eks update-kubeconfig --region ${AWS_REGION} --name ${EKS_CLUSTER}
 
-                        echo "Updating deployments with new images (${IMAGE_TAG})..."
-                        kubectl set image deployment/frontend-deployment frontend=${DOCKER_USER}/flowery-frontend:${IMAGE_TAG}
-                        kubectl set image deployment/api-gateway-deployment api-gateway=${DOCKER_USER}/flowery-apigateway:${IMAGE_TAG}
-                        kubectl set image deployment/address-cart-deployment address-cart=${DOCKER_USER}/flowery-addresscartservice:${IMAGE_TAG}
-                        kubectl set image deployment/orders-deployment orders=${DOCKER_USER}/flowery-ordersservice:${IMAGE_TAG}
-                        kubectl set image deployment/payment-deployment payment=${DOCKER_USER}/flowery-paymentservice:${IMAGE_TAG}
-                        kubectl set image deployment/identity-deployment identity=${DOCKER_USER}/flowery-identityservice:${IMAGE_TAG}
-                        kubectl set image deployment/catalog-deployment catalog=${DOCKER_USER}/flowery-catalogservice:${IMAGE_TAG}
+                     echo "1. Creating flowery namespace & applying secrets..."
+                     kubectl create namespace flowery --dry-run=client -o yaml | kubectl apply -f -
+                     kubectl apply -f "\$K8S_SECRET_FILE"
+                     kubectl create secret generic firebase-credentials --from-file=firebase-service-account.json="\$FIREBASE_FILE" -n flowery --dry-run=client -o yaml | kubectl apply -f -
 
-                        echo "Verifying rollout status..."
-                        kubectl rollout status deployment/frontend-deployment --timeout=120s
-                        kubectl rollout status deployment/api-gateway-deployment --timeout=120s
-                    """
-                }
-            }
-        }
+                     echo "2. Applying Kubernetes manifests..."
+                     kubectl apply -f k8s/ -n flowery
+
+                     echo "3. Updating deployments with new images (${IMAGE_TAG})..."
+                     kubectl set image deployment/frontend-deployment frontend=${DOCKER_USER}/flowery-frontend:${IMAGE_TAG} -n flowery
+                     kubectl set image deployment/api-gateway-deployment api-gateway=${DOCKER_USER}/flowery-apigateway:${IMAGE_TAG} -n flowery
+                     kubectl set image deployment/address-cart-deployment address-cart=${DOCKER_USER}/flowery-addresscartservice:${IMAGE_TAG} -n flowery
+                     kubectl set image deployment/orders-deployment orders=${DOCKER_USER}/flowery-ordersservice:${IMAGE_TAG} -n flowery
+                     kubectl set image deployment/payment-deployment payment=${DOCKER_USER}/flowery-paymentservice:${IMAGE_TAG} -n flowery
+                     kubectl set image deployment/identity-deployment identity=${DOCKER_USER}/flowery-identityservice:${IMAGE_TAG} -n flowery
+                     kubectl set image deployment/catalog-deployment catalog=${DOCKER_USER}/flowery-catalogservice:${IMAGE_TAG} -n flowery
+
+                     echo "4. Verifying rollout status..."
+                     kubectl rollout status deployment/frontend-deployment -n flowery --timeout=180s
+                     kubectl rollout status deployment/api-gateway-deployment -n flowery --timeout=180s
+                 """
+             }
+         }
+     }
     }
 
     post {
