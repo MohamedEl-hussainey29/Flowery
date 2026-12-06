@@ -92,12 +92,6 @@ pipeline {
         }
 
        stage('5. Deploy to AWS EKS (CD)') {
-         when {
-             allOf {
-                 expression { return env.BRANCH_NAME == env.TARGET_BRANCH || env.GIT_BRANCH?.endsWith(env.TARGET_BRANCH) }
-                 environment name: 'DEPLOY_ENABLED', value: 'true'
-             }
-         }
          steps {
              withCredentials([
                  usernamePassword(
