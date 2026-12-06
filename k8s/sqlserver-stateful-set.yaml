@@ -52,5 +52,4 @@ spec:
               memory: 4Gi
       volumes:
         - name: sqlserver-pvc
-          persistentVolumeClaim:
-            claimName: sqlserver-pvc
+          emptyDir: {}
