@@ -23,7 +23,7 @@ data:
   Gateway__AddressCartServiceUrl: "http://address-cart-cluster-ip-service:8080"
   Gateway__OrdersServiceUrl: "http://orders-cluster-ip-service:8080"
   Gateway__PaymentServiceUrl: "http://payment-cluster-ip-service:8080"
-  Gateway__AllowedOrigins: "http://localhost:5173"
+  Gateway__AllowedOrigins: "http://3.84.126.132:30522"
 
   # Rate limiting
   Gateway__RateLimiting__Auth__PermitLimit: "10"
@@ -39,8 +39,8 @@ data:
   Geocoding__BaseUrl: "https://maps.googleapis.com/maps/api/geocode/json"
   Geocoding__UseMockProvider: "true"
 
-  Stripe__SuccessUrl: "http://localhost/orders"
-  Stripe__CancelUrl: "http://localhost/cart"
+  Stripe__SuccessUrl: "http://3.84.126.132:30522/orders"
+  Stripe__CancelUrl: "http://3.84.126.132:30522/cart"
 
   Jwt__Issuer: "FlowersApp.IdentityService"
   Jwt__Audience: "FlowersApp.Clients"
